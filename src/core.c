@@ -185,10 +185,8 @@ void mtk_app_set_theme(MtkApp *app, const MtkTheme *theme)
                        : BlackPixel(app->dpy, app->screen);
     p->white = WhitePixel(app->dpy, app->screen);
     p->black = BlackPixel(app->dpy, app->screen);
-    for (MtkWindow *w = app->windows; w; w = w->next) {
-        XSetWindowBackground(app->dpy, w->xwin, p->bg);
+    for (MtkWindow *w = app->windows; w; w = w->next)
         mtk_window_damage(w);
-    }
 }
 
 /* A font set: the classic bitmap fonts, with misc-fixed (broad
@@ -446,8 +444,12 @@ static MtkWindow *window_create_common(MtkApp *app, int x, int y,
     win->h = height;
     win->popup = popup;
 
+    /* Background None: the server never clears the window, so a
+     * resize shows the old contents until our repaint lands instead
+     * of flashing solid background.  Every pixel comes from the back
+     * buffer anyway. */
     XSetWindowAttributes attrs = {
-        .background_pixel = app->pal.bg,
+        .background_pixmap = None,
         .event_mask = ExposureMask | StructureNotifyMask |
                       ButtonPressMask | ButtonReleaseMask |
                       PointerMotionMask | KeyPressMask,
@@ -457,7 +459,7 @@ static MtkWindow *window_create_common(MtkApp *app, int x, int y,
     win->xwin = XCreateWindow(app->dpy, app->xroot, x, y,
                               (unsigned)width, (unsigned)height, 0,
                               app->depth, InputOutput, app->visual,
-                              CWBackPixel | CWEventMask |
+                              CWBackPixmap | CWEventMask |
                                   (popup ? CWOverrideRedirect | CWSaveUnder
                                          : 0UL),
                               &attrs);
