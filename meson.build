@@ -1,7 +1,7 @@
 project(
   'mtk',
   'c',
-  version: '0.2.0',
+  version: '0.5.0',
   license: 'LGPL-2.1-only',
   default_options: [
     'c_std=c23',
@@ -29,6 +29,7 @@ mtk_sources = files(
   'src/entry.c',
   'src/spinbox.c',
   'src/scrollbar.c',
+  'src/scale.c',
   'src/tabs.c',
   'src/listbox.c',
   'src/tree.c',
@@ -47,8 +48,13 @@ libmtk = library(
   include_directories: mtk_inc,
   dependencies: [x11_dep, xrender_dep],
   # library (ABI) version; soname bumped for 0.2.0 when
-  # MtkWidgetOps grew the `measure` member
-  version: '1.0.0',
+  # MtkWidgetOps grew the `measure` member.  0.3.0 only adds API
+  # (stacked splits, horizontal sashes): same soname.  0.4.0 adds API
+  # only (MtkScale, mtk_window_hide, file dialog directory and
+  # multi-file modes; MtkFileDialog grew fields at its end): same soname.
+  # 0.5.0 adds API only (on_move, keep-above, mtk_menubar_set_entries;
+  # MtkWindow and MtkApp grew fields at their end): same soname
+  version: '1.3.0',
   install: true,
 )
 

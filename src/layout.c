@@ -56,7 +56,9 @@ struct MtkLay {
     bool keep_space;
 
     /* split state */
-    int split_pos;       /* first pane's main size; -1 = unset */
+    bool vertical;       /* panes stacked (mtk_lay_vsplit) */
+    int keep;            /* pane that keeps its size: 0 first, 1 second */
+    int split_pos;       /* the kept pane's main size; -1 = unset */
     int ax, ay, aw, ah;  /* last applied rect (after pad) */
 };
 
@@ -171,6 +173,23 @@ MtkLay *mtk_lay_split(MtkSash *sash, MtkLay *first, MtkLay *second)
     sash->on_drag = lay_sash_drag;
     sash->data = l;
     return l;
+}
+
+MtkLay *mtk_lay_vsplit(MtkSash *sash, MtkLay *top, MtkLay *bottom)
+{
+    MtkLay *l = mtk_lay_split(sash, top, bottom);
+    l->vertical = true;
+    mtk_sash_set_horizontal(sash, true);
+    return l;
+}
+
+MtkLay *mtk_lay_split_keep(MtkLay *split, int pane)
+{
+    if (split && split->kind == LAY_SPLIT) {
+        split->keep = pane == 1 ? 1 : 0;
+        split->split_pos = -1; /* start the kept pane at its natural size */
+    }
+    return split;
 }
 
 MtkLay *mtk_lay_framed(MtkFrame *frame, MtkLay *inner)
@@ -570,35 +589,53 @@ static void place_grid(MtkLay *l, int x, int y, int w, int h)
 
 static void place_split(MtkLay *l, int x, int y, int w, int h)
 {
+    bool vert = l->vertical;
     MtkLay *first = l->kids[0], *second = l->kids[1];
-    int avail = w - MTK_SASH_W;
-    int min1 = lay_min_main(first, true);
-    int min2 = lay_min_main(second, true);
+    int origin = vert ? y : x;
+    int avail = (vert ? h : w) - MTK_SASH_W;
+    int min1 = lay_min_main(first, !vert);
+    int min2 = lay_min_main(second, !vert);
 
+    /* split_pos is the kept pane's size: it starts natural (or at its
+     * minimum when elastic, or half) and survives resizes */
     if (l->split_pos < 0) {
+        MtkLay *kept = l->keep ? second : first;
         int nw, nh;
-        lay_natural(first, &nw, &nh);
-        l->split_pos = nw >= 0 ? nw : avail / 2;
+        lay_natural(kept, &nw, &nh);
+        int nat = vert ? nh : nw;
+        int kmin = l->keep ? min2 : min1;
+        /* (keep-first splits start at half, as they always have) */
+        l->split_pos = nat >= 0               ? nat
+                       : l->keep && kmin > 0 ? kmin
+                                             : avail / 2;
     }
-    if (l->split_pos > avail - min2)
-        l->split_pos = avail - min2;
-    if (l->split_pos < min1)
-        l->split_pos = min1;
+    int size1 = l->keep ? avail - l->split_pos : l->split_pos;
+    if (size1 > avail - min2)
+        size1 = avail - min2;
+    if (size1 < min1)
+        size1 = min1;
+    l->split_pos = l->keep ? avail - size1 : size1;
 
-    lay_place(first, x, y, l->split_pos, h);
-    mtk_widget_set_rect(&l->sash->base, x + l->split_pos, y, MTK_SASH_W,
-                        h);
-    l->sash->min_x = x + min1;
-    l->sash->max_x = x + (avail - min2 > min1 ? avail - min2 : min1);
-    lay_place(second, x + l->split_pos + MTK_SASH_W, y,
-              avail - l->split_pos, h);
+    if (vert) {
+        lay_place(first, x, y, w, size1);
+        mtk_widget_set_rect(&l->sash->base, x, y + size1, w, MTK_SASH_W);
+        lay_place(second, x, y + size1 + MTK_SASH_W, w, avail - size1);
+    } else {
+        lay_place(first, x, y, size1, h);
+        mtk_widget_set_rect(&l->sash->base, x + size1, y, MTK_SASH_W, h);
+        lay_place(second, x + size1 + MTK_SASH_W, y, avail - size1, h);
+    }
+    l->sash->min_x = origin + min1;
+    l->sash->max_x = origin + (avail - min2 > min1 ? avail - min2 : min1);
 }
 
 static void lay_sash_drag(MtkSash *s, int new_x, void *data)
 {
     (void)s;
     MtkLay *l = data;
-    l->split_pos = new_x - l->ax;
+    int size1 = new_x - (l->vertical ? l->ay : l->ax);
+    int avail = (l->vertical ? l->ah : l->aw) - MTK_SASH_W;
+    l->split_pos = l->keep ? avail - size1 : size1;
     lay_place(l, l->ax - l->pad, l->ay - l->pad, l->aw + 2 * l->pad,
               l->ah + 2 * l->pad);
 }
@@ -677,6 +714,15 @@ static void lay_place(MtkLay *l, int x, int y, int w, int h)
         break;
     }
     }
+}
+
+void mtk_lay_natural(const MtkLay *l, int *w, int *h)
+{
+    if (!l) {
+        *w = *h = -1;
+        return;
+    }
+    lay_natural(l, w, h);
 }
 
 void mtk_lay_apply(MtkLay *root, int x, int y, int w, int h)

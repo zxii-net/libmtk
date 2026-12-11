@@ -101,6 +101,17 @@ position, and the class of bug where the sash and its neighbours
 disagree about an edge can no longer be written. (If you followed
 the appendices: that is exactly the mfm status-bar bug, retired.)
 
+`mtk_lay_vsplit(sash, top, bottom)` is the same for stacked panes
+with a horizontal sash. By default the first pane keeps its size when
+the window resizes; `mtk_lay_split_keep(split, 1)` makes the second
+one keep it instead — the usual shape for a bottom panel (a log, a
+console) under content that should grow with the window:
+
+```c
+mtk_lay_split_keep(mtk_lay_vsplit(sash, content,
+                                  mtk_lay_min(panel, 0, 80)), 1)
+```
+
 ## Visibility collapses
 
 ![the same window with the notes row hidden](img/10-contacts-collapsed.png)

@@ -260,6 +260,18 @@ struct MtkWindow {
     MtkLay *lay;      /**< attached layout tree; may be null */
 
     MtkWindow *next;  /**< application window list */
+
+    /** Moved: @ref x and @ref y hold the new position.  Window
+     *  managers report moves (interactive ones too, usually while
+     *  they happen) with synthetic ConfigureNotify events, which
+     *  this follows. */
+    void (*on_move)(MtkWindow *win);
+    /** Root x of the window's top-left corner as last reported — the
+     *  client area, without the window manager's frame (see
+     *  `_NET_FRAME_EXTENTS` for that). */
+    int x;
+    int y;            /**< root y; see @ref x */
+    bool keep_above;  /**< EWMH "stay on top" as last requested */
 };
 
 /** Create a managed toplevel window (not yet shown). */
@@ -271,10 +283,19 @@ MtkWindow *mtk_window_create_popup(MtkApp *app, int x, int y,
                                    int width, int height);
 /** Map the window. */
 void mtk_window_show(MtkWindow *win);
+/** Unmap (withdraw) the window, keeping it and its widgets alive;
+ *  mtk_window_show() maps it again.  A hidden window still counts as
+ *  live for mtk_app_run(), which returns only when the last window
+ *  is destroyed — e.g. a tool window the user can close and reopen.
+ *  Hidden windows do not repaint until shown. */
+void mtk_window_hide(MtkWindow *win);
 /** Set the window title (UTF-8; also sets `_NET_WM_NAME`). */
 void mtk_window_set_title(MtkWindow *win, const char *title);
 /** Ask the window manager for EWMH fullscreen on/off. */
 void mtk_window_set_fullscreen(MtkWindow *win, bool fullscreen);
+/** Ask the window manager to keep the window above others (EWMH
+ *  `_NET_WM_STATE_ABOVE`) or not.  Kept across hide and show. */
+void mtk_window_set_keep_above(MtkWindow *win, bool above);
 /** Destroy the window.  Safe to call from event handlers: actual
  *  teardown is deferred to the end of the loop iteration. */
 void mtk_window_destroy(MtkWindow *win);
@@ -333,6 +354,7 @@ struct MtkApp {
      *  @return true if more idle work remains. */
     bool (*idle)(void *data);
     void *idle_data;  /**< passed to @ref idle */
+    Atom net_wm_state_above;       /**< cached atom */
 };
 
 /**
@@ -566,6 +588,62 @@ void mtk_scrollbar_config(MtkScrollbar *sb, int minval, int maxval,
 /** Set the value (clamped; fires on_change when it changes). */
 void mtk_scrollbar_set_value(MtkScrollbar *sb, int value);
 
+/**
+ * Value slider (the XmScale look): a sunken trough and a raised thumb
+ * with a centre notch, horizontal or vertical (maximum at the top).
+ *
+ * Pressing on the thumb drags it; pressing anywhere else in the
+ * trough jumps the thumb under the pointer and keeps dragging (the
+ * behaviour of media seek bars).  The wheel and, while focused, the
+ * arrow keys move by @ref step, Page Up/Down by @ref page, Home/End
+ * to the ends.  A scale whose range is empty (`maxval <= minval`)
+ * draws an empty trough and ignores input — e.g. a seek bar with
+ * nothing to seek.
+ *
+ * on_change fires for every change *the user* makes (each drag step
+ * included; read @ref dragging to tell a preview from a final
+ * value), never for mtk_scale_set_value(); on_release fires when a
+ * drag ends and after each keyboard step, i.e. whenever a change is
+ * complete.
+ */
+typedef struct MtkScale {
+    MtkWidget base;   /**< widget base */
+    bool horizontal;  /**< orientation */
+    int minval;       /**< range start */
+    int maxval;       /**< range end (inclusive) */
+    int value;        /**< current value, within [minval, maxval] */
+    int step;         /**< wheel and arrow-key step (default 1) */
+    int page;         /**< Page Up/Down step; 0 = 10 × step */
+    /** Shade the trough from the minimum up to the thumb in the
+     *  primary color (a progress look for seek and volume bars). */
+    bool fill;
+    bool dragging;    /**< the thumb is held by the pointer */
+    /** The user changed the value (also during a drag). */
+    void (*on_change)(struct MtkScale *s, void *data);
+    /** A change is complete: drag released, or a key step. */
+    void (*on_release)(struct MtkScale *s, void *data);
+    void *data;       /**< passed to the hooks */
+    int drag_off;     /**< pointer offset inside the thumb while dragging */
+} MtkScale;
+
+enum {
+    MTK_SCALE_W = 18,     /**< natural thickness of a scale */
+    MTK_SCALE_THUMB = 26, /**< thumb length along the trough */
+};
+
+/** Create a scale over [minval, maxval] (focusable; set
+ *  `base.can_focus = false` to keep keys for the window). */
+MtkScale *mtk_scale_create(MtkWindow *win, MtkWidget *parent,
+                           bool horizontal, int minval, int maxval,
+                           int value);
+/** Change the range; the value is clamped into it (no callback).
+ *  An empty range (`maxval <= minval`) disables the scale. */
+void mtk_scale_set_range(MtkScale *s, int minval, int maxval);
+/** Set the value programmatically (clamped; no callback).  Ignored
+ *  while the user is dragging, so a position display can update the
+ *  scale continuously without fighting the pointer. */
+void mtk_scale_set_value(MtkScale *s, int value);
+
 /** Tab *bar* only; show/hide your panels in on_change. */
 typedef struct MtkTabs {
     MtkWidget base;  /**< widget base */
@@ -725,6 +803,11 @@ MtkMenuBar *mtk_menubar_create(MtkWindow *win, MtkWidget *parent,
  *  @return the menu index. */
 int mtk_menubar_add(MtkMenuBar *mb, const char *title,
                     const MtkMenuEntry *entries, int n);
+/** Replace the entries of menu `menu` (copied, like
+ *  mtk_menubar_add()); for menus whose contents change, such as a
+ *  list of recent files.  Closes the menu if it is open. */
+void mtk_menubar_set_entries(MtkMenuBar *mb, int menu,
+                             const MtkMenuEntry *entries, int n);
 /** Attach a menu to the right end of the bar (the Motif help
  *  menu). */
 void mtk_menubar_set_help(MtkMenuBar *mb, int menu);
@@ -736,6 +819,13 @@ bool mtk_menubar_key(MtkMenuBar *mb, XKeyEvent *ev, KeySym sym);
 typedef enum MtkFileDialogMode {
     MTK_FILEDLG_OPEN, /**< pick an existing file */
     MTK_FILEDLG_SAVE, /**< pick a target name (need not exist) */
+    /** pick an existing directory: OK with an empty selection picks
+     *  the directory being shown, a directory clicked in the list
+     *  becomes the selection; files are listed for orientation only */
+    MTK_FILEDLG_DIR,
+    /** pick one or more existing files: Ctrl/Shift+click marks
+     *  several in the file list; the result is in `paths` */
+    MTK_FILEDLG_OPEN_MULTI,
 } MtkFileDialogMode;
 
 /**
@@ -753,7 +843,9 @@ typedef enum MtkFileDialogMode {
  * clicking a file puts its name in the selection entry;
  * double-click, Return or OK picks it.  In @ref MTK_FILEDLG_OPEN
  * mode the file must exist; in @ref MTK_FILEDLG_SAVE mode any name
- * is accepted.  Escape cancels.
+ * is accepted.  @ref MTK_FILEDLG_DIR picks a directory instead and
+ * @ref MTK_FILEDLG_OPEN_MULTI several files at once (see the mode
+ * values).  Escape cancels.
  */
 typedef struct MtkFileDialog {
     MtkWindow *win;         /**< the dialog toplevel (owned) */
@@ -774,6 +866,11 @@ typedef struct MtkFileDialog {
     void (*on_done)(struct MtkFileDialog *fd, const char *path,
                     void *data); /**< result; path nullptr = cancelled */
     void *data;             /**< passed to on_done */
+    /** Every chosen absolute path (`path` is the first), valid only
+     *  during on_done; set in every mode, so an application can
+     *  always loop over it.  nullptr on cancel. */
+    char **paths;
+    int npaths;             /**< number of entries in @ref paths */
 } MtkFileDialog;
 
 /**
@@ -804,24 +901,34 @@ MtkFileDialog *mtk_file_dialog(MtkApp *app, const char *title,
  *  nullptr). */
 void mtk_file_dialog_close(MtkFileDialog *fd);
 
-/** Draggable vertical divider between two panes.  Reports the new x
- *  position of its left edge; the application relayouts. */
+/** Draggable divider between two panes.  A sash is vertical (panes
+ *  side by side, dragged left and right) unless @ref horizontal is
+ *  set (panes stacked, dragged up and down).  It reports the new
+ *  position of its left (or top) edge; the application relayouts —
+ *  or lets mtk_lay_split() / mtk_lay_vsplit() do all of that. */
 typedef struct MtkSash {
     MtkWidget base;  /**< widget base */
-    int min_x;       /**< left drag limit */
-    int max_x;       /**< right drag limit (<= min_x = unlimited) */
-    void (*on_drag)(struct MtkSash *s, int new_x, void *data); /**< dragged */
+    int min_x;       /**< drag limit: left edge (top, if horizontal) */
+    int max_x;       /**< drag limit: right edge (bottom, if horizontal);
+                      *   <= min_x = unlimited */
+    /** Dragged; `new_x` is the new left edge (top edge, if
+     *  horizontal) in window coordinates. */
+    void (*on_drag)(struct MtkSash *s, int new_x, void *data);
     void *data;      /**< passed to on_drag */
     bool dragging;   /**< drag in progress */
     int grab_dx;     /**< pointer offset inside the sash */
+    bool horizontal; /**< a horizontal bar between stacked panes */
 } MtkSash;
 
-enum { MTK_SASH_W = 6 }; /**< standard sash width */
+enum { MTK_SASH_W = 6 }; /**< standard sash thickness */
 
-/** Create a sash. */
+/** Create a (vertical) sash. */
 MtkSash *mtk_sash_create(MtkWindow *win, MtkWidget *parent,
                          void (*on_drag)(MtkSash *s, int new_x, void *data),
                          void *data);
+/** Make the sash a horizontal bar dragged up and down (set
+ *  automatically by mtk_lay_vsplit()). */
+void mtk_sash_set_horizontal(MtkSash *s, bool horizontal);
 
 /** Titled etched frame (the Motif XmFrame look).  It only draws the
  *  border and title; place content inside it yourself or with
@@ -902,10 +1009,17 @@ MtkLay *mtk_lay_grid(int ncols, int gap, ...);
 /** Children overlaid on the same rectangle; toggle visibility to
  *  switch between them. */
 MtkLay *mtk_lay_stack(MtkLay *first, ...);
-/** Two panes divided by a draggable sash.  The node positions both
- *  panes and the sash, owns the split position and its clamping,
- *  and takes over the sash's `on_drag`. */
+/** Two panes side by side, divided by a draggable sash.  The node
+ *  positions both panes and the sash, owns the split position and
+ *  its clamping (against the panes' mtk_lay_min()), and takes over
+ *  the sash's `on_drag`.  The first pane starts at its natural width
+ *  and keeps its size when the split is resized (see
+ *  mtk_lay_split_keep()). */
 MtkLay *mtk_lay_split(MtkSash *sash, MtkLay *first, MtkLay *second);
+/** Two panes stacked top to bottom, divided by a horizontal sash;
+ *  otherwise exactly like mtk_lay_split().  The sash is made
+ *  horizontal. */
+MtkLay *mtk_lay_vsplit(MtkSash *sash, MtkLay *top, MtkLay *bottom);
 /** Wrap `inner` in a titled frame sized around it. */
 MtkLay *mtk_lay_framed(MtkFrame *frame, MtkLay *inner);
 /** The classic application shape: menubar on top, statusbar at the
@@ -931,11 +1045,23 @@ MtkLay *mtk_lay_min(MtkLay *l, int w, int h);
 MtkLay *mtk_lay_align(MtkLay *l, MtkLayAlign halign, MtkLayAlign valign);
 /** Keep the node's space when its widget is hidden. */
 MtkLay *mtk_lay_keep_space(MtkLay *l);
+/** For a split: which pane keeps its size when the split itself is
+ *  resized — 0 the first (default), 1 the second; the other pane
+ *  absorbs the change.  The kept pane starts at its natural size,
+ *  or its minimum when it is elastic.  E.g. a bottom panel that
+ *  keeps its height while the content above grows with the window:
+ *  `mtk_lay_split_keep(mtk_lay_vsplit(sash, content, panel), 1)`. */
+MtkLay *mtk_lay_split_keep(MtkLay *split, int pane);
 
 /* --- applying --- */
 
 /** Distribute a rectangle to the tree (manual mode). */
 void mtk_lay_apply(MtkLay *root, int x, int y, int w, int h);
+/** The natural (preferred) size of a subtree, padding included, as
+ *  the layout itself computes it; an elastic axis (stretch nodes,
+ *  widgets without `measure`) reports -1.  Useful for sizing dialogs
+ *  and deriving mtk_lay_min() values from content. */
+void mtk_lay_natural(const MtkLay *l, int *w, int *h);
 /** Free a tree (never the widgets it references). */
 void mtk_lay_free(MtkLay *root);
 

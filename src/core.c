@@ -303,6 +303,8 @@ MtkApp *mtk_app_create(const char *res_name)
     app->net_wm_state_fullscreen =
         XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
     app->net_wm_name = XInternAtom(dpy, "_NET_WM_NAME", False);
+    app->net_wm_state_above =
+        XInternAtom(dpy, "_NET_WM_STATE_ABOVE", False);
     app->utf8_string = XInternAtom(dpy, "UTF8_STRING", False);
     return app;
 }
@@ -442,6 +444,8 @@ static MtkWindow *window_create_common(MtkApp *app, int x, int y,
     win->app = app;
     win->w = width;
     win->h = height;
+    win->x = x;
+    win->y = y;
     win->popup = popup;
 
     /* Background None: the server never clears the window, so a
@@ -502,10 +506,45 @@ MtkWindow *mtk_window_create_popup(MtkApp *app, int x, int y,
     return window_create_common(app, x, y, width, height, true);
 }
 
+/* Before mapping, the requested EWMH states go in _NET_WM_STATE
+ * itself (window managers drop it on withdraw and ignore state
+ * messages for unmapped windows). */
+static void preset_wm_state(MtkWindow *win)
+{
+    MtkApp *app = win->app;
+    Atom st[2];
+    int n = 0;
+    if (win->fullscreen)
+        st[n++] = app->net_wm_state_fullscreen;
+    if (win->keep_above)
+        st[n++] = app->net_wm_state_above;
+    if (n > 0)
+        XChangeProperty(app->dpy, win->xwin, app->net_wm_state, XA_ATOM, 32,
+                        PropModeReplace, (const unsigned char *)st, n);
+    else /* nothing left over from an earlier mapping */
+        XDeleteProperty(app->dpy, win->xwin, app->net_wm_state);
+}
+
 void mtk_window_show(MtkWindow *win)
 {
+    if (!win->popup && !win->mapped)
+        preset_wm_state(win);
     XMapWindow(win->app->dpy, win->xwin);
     win->mapped = true;
+    win->damage = true;
+}
+
+void mtk_window_hide(MtkWindow *win)
+{
+    if (!win->mapped)
+        return;
+    if (win->grab) /* a drag in progress ends with the window */
+        win->grab = nullptr;
+    if (win->popup)
+        XUnmapWindow(win->app->dpy, win->xwin);
+    else /* ICCCM: withdraw, so the WM forgets it until mapped again */
+        XWithdrawWindow(win->app->dpy, win->xwin, win->app->screen);
+    win->mapped = false;
 }
 
 void mtk_window_set_title(MtkWindow *win, const char *title)
@@ -522,7 +561,8 @@ void mtk_window_set_title(MtkWindow *win, const char *title)
                     (int)strlen(title));
 }
 
-void mtk_window_set_fullscreen(MtkWindow *win, bool fullscreen)
+/* Ask the window manager to add or remove one _NET_WM_STATE atom. */
+static void send_wm_state(MtkWindow *win, bool on, Atom state)
 {
     MtkApp *app = win->app;
     XEvent ev = {0};
@@ -530,13 +570,25 @@ void mtk_window_set_fullscreen(MtkWindow *win, bool fullscreen)
     ev.xclient.window = win->xwin;
     ev.xclient.message_type = app->net_wm_state;
     ev.xclient.format = 32;
-    ev.xclient.data.l[0] = fullscreen ? 1 : 0; /* _NET_WM_STATE_ADD/REMOVE */
-    ev.xclient.data.l[1] = (long)app->net_wm_state_fullscreen;
+    ev.xclient.data.l[0] = on ? 1 : 0; /* _NET_WM_STATE_ADD/REMOVE */
+    ev.xclient.data.l[1] = (long)state;
     ev.xclient.data.l[2] = 0;
     ev.xclient.data.l[3] = 1;
     XSendEvent(app->dpy, app->xroot, False,
                SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+}
+
+void mtk_window_set_fullscreen(MtkWindow *win, bool fullscreen)
+{
+    send_wm_state(win, fullscreen, win->app->net_wm_state_fullscreen);
     win->fullscreen = fullscreen;
+}
+
+void mtk_window_set_keep_above(MtkWindow *win, bool above)
+{
+    if (win->mapped)
+        send_wm_state(win, above, win->app->net_wm_state_above);
+    win->keep_above = above; /* (unmapped: applied when shown) */
 }
 
 void mtk_window_damage(MtkWindow *win)
@@ -715,7 +767,7 @@ static void dispatch_event(MtkApp *app, XEvent *ev)
         if (ev->xexpose.count == 0)
             win->damage = true;
         break;
-    case ConfigureNotify:
+    case ConfigureNotify: {
         if (ev->xconfigure.width != win->w ||
             ev->xconfigure.height != win->h) {
             win->w = ev->xconfigure.width;
@@ -728,7 +780,23 @@ static void dispatch_event(MtkApp *app, XEvent *ev)
                 win->on_resize(win);
             win->damage = true;
         }
+        /* synthetic events (window manager moves) carry root
+         * coordinates; real ones are relative to the parent, which
+         * is the frame under a reparenting window manager */
+        int rx = ev->xconfigure.x, ry = ev->xconfigure.y;
+        if (!ev->xconfigure.send_event && !win->popup) {
+            Window child;
+            XTranslateCoordinates(app->dpy, win->xwin, app->xroot, 0, 0, &rx,
+                                  &ry, &child);
+        }
+        if (rx != win->x || ry != win->y) {
+            win->x = rx;
+            win->y = ry;
+            if (win->on_move)
+                win->on_move(win);
+        }
         break;
+    }
     case ButtonPress:
         handle_button_press(win, ev);
         break;

@@ -21,14 +21,21 @@
 
 static void sash_draw(MtkWidget *w)
 {
+    MtkSash *s = (MtkSash *)w;
     MtkWindow *win = w->win;
     MtkPalette *p = &win->app->pal;
     mtk_fill_rect(win, w->x, w->y, w->w, w->h, p->bg);
     mtk_draw_bevel(win, w->x, w->y, w->w, w->h, 1, false);
-    /* Motif sash grip. */
-    int gy = w->y + w->h / 2 - 12;
-    mtk_fill_rect(win, w->x, gy, w->w, 24, p->bg);
-    mtk_draw_bevel(win, w->x - 1, gy, w->w + 2, 24, MTK_BEVEL, false);
+    /* Motif sash grip, centred along the bar. */
+    if (s->horizontal) {
+        int gx = w->x + w->w / 2 - 12;
+        mtk_fill_rect(win, gx, w->y, 24, w->h, p->bg);
+        mtk_draw_bevel(win, gx, w->y - 1, 24, w->h + 2, MTK_BEVEL, false);
+    } else {
+        int gy = w->y + w->h / 2 - 12;
+        mtk_fill_rect(win, w->x, gy, w->w, 24, p->bg);
+        mtk_draw_bevel(win, w->x - 1, gy, w->w + 2, 24, MTK_BEVEL, false);
+    }
 }
 
 static bool sash_event(MtkWidget *w, XEvent *ev)
@@ -39,16 +46,19 @@ static bool sash_event(MtkWidget *w, XEvent *ev)
         if (ev->xbutton.button != Button1)
             return false;
         s->dragging = true;
-        s->grab_dx = ev->xbutton.x - w->x;
+        s->grab_dx = s->horizontal ? ev->xbutton.y - w->y
+                                   : ev->xbutton.x - w->x;
         return true;
     case MotionNotify:
         if (s->dragging) {
-            int nx = ev->xmotion.x - s->grab_dx;
+            int pos = s->horizontal ? ev->xmotion.y : ev->xmotion.x;
+            int nx = pos - s->grab_dx;
             if (nx < s->min_x)
                 nx = s->min_x;
             if (s->max_x > s->min_x && nx > s->max_x)
                 nx = s->max_x;
-            if (nx != w->x && s->on_drag)
+            int cur = s->horizontal ? w->y : w->x;
+            if (nx != cur && s->on_drag)
                 s->on_drag(s, nx, s->data);
         }
         return true;
@@ -66,9 +76,9 @@ static void sash_destroy(MtkWidget *w)
 
 static void sash_measure(MtkWidget *w, int *nw, int *nh)
 {
-    (void)w;
-    *nw = MTK_SASH_W;
-    *nh = -1;
+    MtkSash *s = (MtkSash *)w;
+    *nw = s->horizontal ? -1 : MTK_SASH_W;
+    *nh = s->horizontal ? MTK_SASH_W : -1;
 }
 
 static const MtkWidgetOps sash_ops = {
@@ -87,4 +97,10 @@ MtkSash *mtk_sash_create(MtkWindow *win, MtkWidget *parent,
     s->on_drag = on_drag;
     s->data = data;
     return s;
+}
+
+void mtk_sash_set_horizontal(MtkSash *s, bool horizontal)
+{
+    s->horizontal = horizontal;
+    mtk_window_damage(s->base.win);
 }

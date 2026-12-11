@@ -408,16 +408,34 @@ static bool menubar_event(MtkWidget *w, XEvent *ev)
     return true;
 }
 
+static void free_entries(MtkMenu *m)
+{
+    for (int e = 0; e < m->n; e++) {
+        free((char *)m->entries[e].label);
+        free((char *)m->entries[e].accel);
+    }
+    free(m->entries);
+    m->entries = nullptr;
+    m->n = 0;
+}
+
+static void copy_entries(MtkMenu *m, const MtkMenuEntry *entries, int n)
+{
+    m->entries = calloc((size_t)(n > 0 ? n : 1), sizeof(MtkMenuEntry));
+    m->n = n;
+    for (int i = 0; i < n; i++) {
+        m->entries[i].label = mtk_strdup(entries[i].label);
+        m->entries[i].accel =
+            entries[i].accel ? mtk_strdup(entries[i].accel) : nullptr;
+    }
+}
+
 static void menubar_destroy(MtkWidget *w)
 {
     MtkMenuBar *mb = (MtkMenuBar *)w;
     menubar_close(mb);
     for (int i = 0; i < mb->nmenus; i++) {
-        for (int e = 0; e < mb->menus[i].n; e++) {
-            free((char *)mb->menus[i].entries[e].label);
-            free((char *)mb->menus[i].entries[e].accel);
-        }
-        free(mb->menus[i].entries);
+        free_entries(&mb->menus[i]);
         free(mb->menus[i].title);
     }
     free(mb->menus);
@@ -462,15 +480,20 @@ int mtk_menubar_add(MtkMenuBar *mb, const char *title,
     m->mnemonic = isalpha((unsigned char)title[0])
                       ? (KeySym)tolower((unsigned char)title[0])
                       : NoSymbol;
-    m->entries = calloc((size_t)n, sizeof(MtkMenuEntry));
-    m->n = n;
-    for (int i = 0; i < n; i++) {
-        m->entries[i].label = mtk_strdup(entries[i].label);
-        m->entries[i].accel =
-            entries[i].accel ? mtk_strdup(entries[i].accel) : nullptr;
-    }
+    copy_entries(m, entries, n);
     mtk_window_damage(mb->base.win);
     return mb->nmenus++;
+}
+
+void mtk_menubar_set_entries(MtkMenuBar *mb, int menu,
+                             const MtkMenuEntry *entries, int n)
+{
+    if (menu < 0 || menu >= mb->nmenus)
+        return;
+    if (mb->open == menu)
+        menubar_close(mb);
+    free_entries(&mb->menus[menu]);
+    copy_entries(&mb->menus[menu], entries, n);
 }
 
 void mtk_menubar_set_help(MtkMenuBar *mb, int menu)

@@ -13,12 +13,13 @@ stack beyond the core X fonts the look calls for.
 ## Features
 
 - **The classic widget set**: push/toggle buttons, labels, text
-  entries, integer spinboxes, scrollbars, tabs, titled frames, list
+  entries, integer spinboxes, scrollbars, sliders, tabs, titled frames, list
   boxes (multi-select, drag-to-reorder), lazy tree views, draggable
   pane sashes, a Motif-style file selection dialog, and a menu bar
   with pulldowns, mnemonics (Alt+F), keyboard navigation and the
   traditional right-aligned Help menu.
-- **Optional layout trees**: rows, columns, form grids, sash splits,
+- **Optional layout trees**: rows, columns, form grids, sash splits
+  (side by side or stacked),
   stacks and content-sized frames that place widgets automatically —
   attach one to a window and the resize handler disappears. Manual
   absolute layout remains fully supported, and both mix freely.
@@ -161,16 +162,29 @@ creation:
 | hook | called when |
 | --- | --- |
 | `on_resize` | size changed — do your layout here |
+| `on_move` | moved: `win->x`, `win->y` hold the new root position of the client area |
 | `on_key` | key press not consumed by the focused widget |
 | `on_close` | WM close button (default: destroy the window) |
 | `on_destroy` | during teardown — free your `user` state here |
 | `user` | your pointer, never touched by the toolkit |
 
+`mtk_window_hide()` withdraws a window without destroying it (a tool
+window the user closes and reopens); `mtk_window_show()` maps it
+again, and a hidden window still keeps `mtk_app_run` going.
+
 `mtk_window_destroy()` only *marks* the window; actual teardown is
 deferred to the end of the event-loop iteration, so it is always safe
 to call from any callback, including handlers on the window being
 destroyed. `mtk_window_set_fullscreen()` uses EWMH and fullscreens
-on the monitor the window is on.
+on the monitor the window is on; `mtk_window_set_keep_above()` asks
+for "stay on top" the same way. Both states are applied before
+mapping when the window is shown (again), since window managers
+forget them on withdraw.
+
+`on_move` follows the window manager's synthetic ConfigureNotify
+events, which most window managers send while an interactive move is
+in progress; together with `_NET_FRAME_EXTENTS` that is enough to
+keep tool windows glued to a main window.
 
 ### MtkWidget — the gadget model
 
@@ -352,8 +366,10 @@ sash-divided panes, statusbar — with no resize handler.
 - **Containers**: `mtk_lay_row` / `mtk_lay_col` (linear, gapped),
   `mtk_lay_grid` (form grids: columns size to their widest cell),
   `mtk_lay_stack` (children share one rectangle; toggle visibility
-  to switch), `mtk_lay_split` (two panes and a sash — the node owns
-  the split position, its clamping and the sash's `on_drag`),
+  to switch), `mtk_lay_split` / `mtk_lay_vsplit` (two panes side by
+  side or stacked, and a sash — the node owns the split position, its
+  clamping and the sash's `on_drag`; `mtk_lay_split_keep` chooses
+  which pane keeps its size when the window resizes),
   `mtk_lay_framed` (a titled `MtkFrame` sized around its content),
   and the `mtk_lay_appframe` convenience.
 - **Sizing** resolves per axis: fixed (`mtk_lay_fixed`/`wfix`), then
@@ -366,6 +382,8 @@ sash-divided panes, statusbar — with no resize handler.
   and gap, and the window relayouts automatically
   (`mtk_lay_keep_space` opts out). This is how optional panes and
   stacked mode switches work with zero geometry code.
+- **Measuring**: `mtk_lay_natural` reports a subtree's natural size
+  (-1 on an elastic axis), for sizing dialogs or deriving minimums.
 - **Ownership**: a tree given to `mtk_window_set_layout` is freed
   with the window; a tree used manually via `mtk_lay_apply` (for
   mixing with hand layout inside `on_resize`) is freed by the caller
@@ -382,13 +400,14 @@ Chapter 10 of the tutorial builds a full application this way.
 | `MtkEntry` | `mtk_entry_create` | single-line UTF-8 editor (cursor moves by code point); `validate` filters input one encoded code point at a time, `on_activate` = Return |
 | `MtkSpinbox` | `mtk_spinbox_create` | entry + joined up/down arrows; digits only, clamped to [min,max]; wheel steps |
 | `MtkScrollbar` | `mtk_scrollbar_create` | Motif trough/thumb/arrows; `mtk_scrollbar_config(min,max,page,line)`, `on_change` |
+| `MtkScale` | `mtk_scale_create` | value slider (XmScale look), horizontal or vertical; click-to-jump and drag, wheel, arrow keys; `on_change` (user changes only, `dragging` tells preview from final) / `on_release`; `fill` shades the trough up to the thumb |
 | `MtkTabs` | `mtk_tabs_create` | tab *bar* only; the app shows/hides panels in `on_change` |
 | `MtkListbox` | `mtk_listbox_create` | scrolling string list; `on_select` / `on_activate` (double click, Return) / `on_delete` (Delete key); see below for multi-select and reorder |
 | `MtkTree` | `mtk_tree_create` | lazy tree: `on_expand` populates a node's children on first expansion via `mtk_tree_node_add` |
-| `MtkSash` | `mtk_sash_create` | draggable vertical divider; reports new x in `on_drag` (or managed entirely by `mtk_lay_split`) |
+| `MtkSash` | `mtk_sash_create` | draggable divider, vertical or (`mtk_sash_set_horizontal`) horizontal; reports the new position in `on_drag` (or managed entirely by `mtk_lay_split` / `mtk_lay_vsplit`) |
 | `MtkFrame` | `mtk_frame_create` | titled etched frame (XmFrame look); pair with `mtk_lay_framed` to size it around content |
 | `MtkMenuBar` | `mtk_menubar_create` | menu bar + pulldowns; see below |
-| `MtkFileDialog` | `mtk_file_dialog` | XmFileSelectionBox-style open/save dialog in its own toplevel; fires `on_done` once (path or nullptr) and destroys itself |
+| `MtkFileDialog` | `mtk_file_dialog` | XmFileSelectionBox-style dialog in its own toplevel: open, save, directory (`MTK_FILEDLG_DIR`) or several files (`MTK_FILEDLG_OPEN_MULTI`, result in `fd->paths`); fires `on_done` once (path or nullptr) and destroys itself |
 
 ### Listbox selection and reordering
 
@@ -446,6 +465,11 @@ the bar; do the same with:
 int help = mtk_menubar_add(mb, "Help", help_menu, 1);
 mtk_menubar_set_help(mb, help);
 ```
+
+**Changing menus.** Entries are deep copies; relabel one in place
+(free and replace its `label`) for check marks, or replace a whole
+menu with `mtk_menubar_set_entries(mb, menu, entries, n)` when its
+contents change (recent files, user presets).
 
 Pulldowns are **override-redirect popup windows**
 (`mtk_window_create_popup`) with a pointer+keyboard grab, so they can

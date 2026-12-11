@@ -103,6 +103,8 @@ static void fd_scan(MtkFileDialog *fd)
     mtk_listbox_clear(fd->dirs);
     mtk_listbox_clear(fd->files);
     mtk_entry_set_text(fd->dir_entry, fd->dir);
+    if (fd->mode == MTK_FILEDLG_DIR) /* the selection names a subdir */
+        mtk_entry_set_text(fd->sel_entry, "");
 
     if (strcmp(fd->dir, "/") != 0)
         mtk_listbox_add(fd->dirs, "..");
@@ -123,8 +125,10 @@ static void fd_scan(MtkFileDialog *fd)
             fd_names_add(&files, de->d_name);
     }
     closedir(d);
-    qsort(dirs.v, (size_t)dirs.n, sizeof(char *), fd_cmp_names);
-    qsort(files.v, (size_t)files.n, sizeof(char *), fd_cmp_names);
+    if (dirs.n > 1) /* qsort's array may not be null, even when empty */
+        qsort(dirs.v, (size_t)dirs.n, sizeof(char *), fd_cmp_names);
+    if (files.n > 1)
+        qsort(files.v, (size_t)files.n, sizeof(char *), fd_cmp_names);
     for (int i = 0; i < dirs.n; i++)
         mtk_listbox_add(fd->dirs, dirs.v[i]);
     for (int i = 0; i < files.n; i++)
@@ -169,20 +173,78 @@ static void fd_descend(MtkFileDialog *fd, const char *name)
     fd_set_dir(fd, path);
 }
 
-/* Fire on_done exactly once, then tear the dialog down. */
-static void fd_done(MtkFileDialog *fd, const char *path)
+/* Fire on_done exactly once with every chosen path, then tear the
+ * dialog down. */
+static void fd_done_paths(MtkFileDialog *fd, char **paths, int n)
 {
     if (fd->done)
         return;
     fd->done = true;
+    fd->paths = paths;
+    fd->npaths = n;
     if (fd->on_done)
-        fd->on_done(fd, path, fd->data);
+        fd->on_done(fd, paths[0], fd->data);
+    fd->paths = nullptr;
+    fd->npaths = 0;
     mtk_window_destroy(fd->win);
+}
+
+static void fd_done(MtkFileDialog *fd, const char *path)
+{
+    char *one[1] = {(char *)path};
+    fd_done_paths(fd, one, 1);
+}
+
+static void fd_join(const MtkFileDialog *fd, const char *name, char *out,
+                    size_t n)
+{
+    if (name[0] == '/')
+        snprintf(out, n, "%s", name);
+    else
+        snprintf(out, n, "%s%s%s", fd->dir,
+                 !strcmp(fd->dir, "/") ? "" : "/", name);
+}
+
+/* OPEN_MULTI with several files marked: return all of them. */
+static bool fd_finish_marked(MtkFileDialog *fd)
+{
+    MtkListbox *lb = fd->files;
+    int n = 0;
+    for (int i = 0; i < lb->nitems; i++)
+        n += lb->marked[i];
+    if (n < 2)
+        return false;
+    char **paths = calloc((size_t)n, sizeof(char *));
+    int k = 0;
+    for (int i = 0; i < lb->nitems; i++)
+        if (lb->marked[i]) {
+            char path[4400];
+            fd_join(fd, lb->items[i], path, sizeof(path));
+            paths[k++] = mtk_strdup(path);
+        }
+    fd_done_paths(fd, paths, k);
+    for (int i = 0; i < k; i++)
+        free(paths[i]);
+    free(paths);
+    return true;
 }
 
 static void fd_finish(MtkFileDialog *fd)
 {
     const char *name = mtk_entry_text(fd->sel_entry);
+    if (fd->mode == MTK_FILEDLG_DIR) {
+        char path[4400];
+        if (!name[0]) { /* the directory being shown */
+            fd_done(fd, fd->dir);
+            return;
+        }
+        fd_join(fd, name, path, sizeof(path));
+        if (fd_is_dir(path))
+            fd_done(fd, path);
+        return; /* not a directory; stay up */
+    }
+    if (fd->mode == MTK_FILEDLG_OPEN_MULTI && fd_finish_marked(fd))
+        return;
     if (!name[0]) {
         /* Motif behaviour: OK on a highlighted directory descends. */
         if (fd->dirs->selected >= 0)
@@ -190,18 +252,14 @@ static void fd_finish(MtkFileDialog *fd)
         return;
     }
     char path[4400];
-    if (name[0] == '/')
-        snprintf(path, sizeof(path), "%s", name);
-    else
-        snprintf(path, sizeof(path), "%s%s%s", fd->dir,
-                 !strcmp(fd->dir, "/") ? "" : "/", name);
+    fd_join(fd, name, path, sizeof(path));
     if (fd_is_dir(path)) {
         mtk_entry_set_text(fd->sel_entry, "");
         fd_set_dir(fd, path);
         return;
     }
     struct stat st;
-    if (fd->mode == MTK_FILEDLG_OPEN && stat(path, &st) != 0)
+    if (fd->mode != MTK_FILEDLG_SAVE && stat(path, &st) != 0)
         return; /* no such file; stay up */
     fd_done(fd, path);
 }
@@ -231,17 +289,31 @@ static void fd_dirs_activate(MtkListbox *lb, int index, void *data)
         fd_descend(fd, lb->items[index]);
 }
 
+/* DIR mode: a clicked directory becomes the selection. */
+static void fd_dirs_select(MtkListbox *lb, int index, void *data)
+{
+    MtkFileDialog *fd = data;
+    if (index >= 0 && index < lb->nitems &&
+        strcmp(lb->items[index], ".."))
+        mtk_entry_set_text(fd->sel_entry, lb->items[index]);
+}
+
 static void fd_files_select(MtkListbox *lb, int index, void *data)
 {
     MtkFileDialog *fd = data;
-    if (index >= 0 && index < lb->nitems)
+    if (fd->mode != MTK_FILEDLG_DIR && index >= 0 && index < lb->nitems)
         mtk_entry_set_text(fd->sel_entry, lb->items[index]);
 }
 
 static void fd_files_activate(MtkListbox *lb, int index, void *data)
 {
     MtkFileDialog *fd = data;
+    if (fd->mode == MTK_FILEDLG_DIR)
+        return;
     if (index >= 0 && index < lb->nitems) {
+        if (fd->mode == MTK_FILEDLG_OPEN_MULTI) /* just this one */
+            for (int i = 0; i < lb->nitems; i++)
+                lb->marked[i] = i == index;
         mtk_entry_set_text(fd->sel_entry, lb->items[index]);
         fd_finish(fd);
     }
@@ -360,8 +432,11 @@ MtkFileDialog *mtk_file_dialog(MtkApp *app, const char *title,
         snprintf(fd->dir, sizeof(fd->dir), "%s",
                  home && fd_is_dir(home) ? home : "/");
 
-    MtkWindow *win = mtk_window_create(app, title ? title : "Select File",
-                                       460, 420);
+    if (!title)
+        title = mode == MTK_FILEDLG_DIR ? "Select Folder"
+                : mode == MTK_FILEDLG_OPEN_MULTI ? "Select Files"
+                                                 : "Select File";
+    MtkWindow *win = mtk_window_create(app, title, 460, 420);
     fd->win = win;
     win->user = fd;
     win->on_resize = fd_layout;
@@ -377,8 +452,11 @@ MtkFileDialog *mtk_file_dialog(MtkApp *app, const char *title,
     fd->files_label = mtk_label_create(win, nullptr, "Files");
     fd->dirs = mtk_listbox_create(win, nullptr);
     fd->dirs->on_activate = fd_dirs_activate;
+    if (mode == MTK_FILEDLG_DIR)
+        fd->dirs->on_select = fd_dirs_select;
     fd->dirs->data = fd;
     fd->files = mtk_listbox_create(win, nullptr);
+    fd->files->multi = mode == MTK_FILEDLG_OPEN_MULTI;
     fd->files->on_select = fd_files_select;
     fd->files->on_activate = fd_files_activate;
     fd->files->data = fd;
