@@ -506,29 +506,17 @@ MtkWindow *mtk_window_create_popup(MtkApp *app, int x, int y,
     return window_create_common(app, x, y, width, height, true);
 }
 
-/* Before mapping, the requested EWMH states go in _NET_WM_STATE
- * itself (window managers drop it on withdraw and ignore state
- * messages for unmapped windows). */
-static void preset_wm_state(MtkWindow *win)
-{
-    MtkApp *app = win->app;
-    Atom st[2];
-    int n = 0;
-    if (win->fullscreen)
-        st[n++] = app->net_wm_state_fullscreen;
-    if (win->keep_above)
-        st[n++] = app->net_wm_state_above;
-    if (n > 0)
-        XChangeProperty(app->dpy, win->xwin, app->net_wm_state, XA_ATOM, 32,
-                        PropModeReplace, (const unsigned char *)st, n);
-    else /* nothing left over from an earlier mapping */
-        XDeleteProperty(app->dpy, win->xwin, app->net_wm_state);
-}
+static void send_wm_state(MtkWindow *win, bool on, Atom state);
 
 void mtk_window_show(MtkWindow *win)
 {
+    /* Nothing left over from an earlier mapping.  The requested EWMH
+     * states are asked for once the window is mapped (MapNotify):
+     * window managers ignore state messages for unmapped windows,
+     * and some (IceWM) never let go of a state that was already in
+     * _NET_WM_STATE when the window was mapped. */
     if (!win->popup && !win->mapped)
-        preset_wm_state(win);
+        XDeleteProperty(win->app->dpy, win->xwin, win->app->net_wm_state);
     XMapWindow(win->app->dpy, win->xwin);
     win->mapped = true;
     win->damage = true;
@@ -763,6 +751,14 @@ static void dispatch_event(MtkApp *app, XEvent *ev)
         return;
 
     switch (ev->type) {
+    case MapNotify: /* managed and on the screen: the requested states */
+        if (!win->popup) {
+            if (win->fullscreen)
+                send_wm_state(win, true, app->net_wm_state_fullscreen);
+            if (win->keep_above)
+                send_wm_state(win, true, app->net_wm_state_above);
+        }
+        break;
     case Expose:
         if (ev->xexpose.count == 0)
             win->damage = true;

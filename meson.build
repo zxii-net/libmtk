@@ -1,7 +1,7 @@
 project(
   'mtk',
   'c',
-  version: '0.5.0',
+  version: '0.5.1',
   license: 'LGPL-2.1-only',
   default_options: [
     'c_std=c23',
@@ -53,8 +53,9 @@ libmtk = library(
   # only (MtkScale, mtk_window_hide, file dialog directory and
   # multi-file modes; MtkFileDialog grew fields at its end): same soname.
   # 0.5.0 adds API only (on_move, keep-above, mtk_menubar_set_entries;
-  # MtkWindow and MtkApp grew fields at their end): same soname
-  version: '1.3.0',
+  # MtkWindow and MtkApp grew fields at their end): same soname.
+  # 0.5.1 fixes keep-above: no ABI change
+  version: '1.3.1',
   install: true,
 )
 

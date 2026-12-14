@@ -294,7 +294,8 @@ void mtk_window_set_title(MtkWindow *win, const char *title);
 /** Ask the window manager for EWMH fullscreen on/off. */
 void mtk_window_set_fullscreen(MtkWindow *win, bool fullscreen);
 /** Ask the window manager to keep the window above others (EWMH
- *  `_NET_WM_STATE_ABOVE`) or not.  Kept across hide and show. */
+ *  `_NET_WM_STATE_ABOVE`) or not.  Kept across hide and show: for a
+ *  window not mapped yet it is asked for once the window is mapped. */
 void mtk_window_set_keep_above(MtkWindow *win, bool above);
 /** Destroy the window.  Safe to call from event handlers: actual
  *  teardown is deferred to the end of the loop iteration. */

@@ -177,9 +177,11 @@ deferred to the end of the event-loop iteration, so it is always safe
 to call from any callback, including handlers on the window being
 destroyed. `mtk_window_set_fullscreen()` uses EWMH and fullscreens
 on the monitor the window is on; `mtk_window_set_keep_above()` asks
-for "stay on top" the same way. Both states are applied before
-mapping when the window is shown (again), since window managers
-forget them on withdraw.
+for "stay on top" the same way. Both states are asked for again
+each time the window is mapped (window managers forget them on
+withdraw and ignore requests for unmapped windows); they are not
+written into `_NET_WM_STATE` before mapping, because some window
+managers never let go of a state found there.
 
 `on_move` follows the window manager's synthetic ConfigureNotify
 events, which most window managers send while an interactive move is
