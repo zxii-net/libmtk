@@ -34,4 +34,8 @@ unsigned long mtk_alloc_color(MtkApp *app, uint32_t rgb);
 
 char *mtk_strdup(const char *s);
 
+/* Give a window the application's icon (icon.c); removes it when the
+ * application has none.  Popups are skipped. */
+void mtk_window_apply_icon(MtkWindow *win);
+
 #endif

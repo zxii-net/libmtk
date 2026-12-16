@@ -24,8 +24,12 @@ display is available, so a program should check and give up politely.
 
 The string `"hello"` is the application's *X resource name*. You will
 meet it again in chapter 5 — it is how users configure your program
-from the outside, for example choosing a theme with `xrdb`. Pick a
-short lowercase name and keep it stable.
+from the outside, for example choosing a theme with `xrdb`. It is
+also the `WM_CLASS` of every window the program opens (instance
+`hello`, class `Hello`), which is how window managers recognize the
+program. Pick a short lowercase name and keep it stable. Once your
+program installs an icon of the same name into the icon theme,
+`mtk_app_set_icon(app, "hello")` puts it on every window.
 
 ## A window and two widgets
 

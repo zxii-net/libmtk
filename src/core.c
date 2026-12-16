@@ -211,7 +211,8 @@ static XFontSet load_fontset(Display *dpy, const char *pattern)
  * ~/.Xdefaults when xrdb has not been run.
  */
 static const MtkTheme *theme_from_resources(Display *dpy,
-                                            const char *res_name)
+                                            const char *res_name,
+                                            const char *res_class)
 {
     XrmInitialize();
     XrmDatabase db = nullptr;
@@ -231,8 +232,7 @@ static const MtkTheme *theme_from_resources(Display *dpy,
 
     char names[256], classes[256];
     snprintf(names, sizeof(names), "%s.mtkTheme", res_name);
-    snprintf(classes, sizeof(classes), "%c%s.MtkTheme",
-             toupper((unsigned char)res_name[0]), res_name + 1);
+    snprintf(classes, sizeof(classes), "%s.MtkTheme", res_class);
 
     const MtkTheme *theme = nullptr;
     char *type = nullptr;
@@ -271,11 +271,19 @@ MtkApp *mtk_app_create(const char *res_name)
     app->fmt_argb32 = XRenderFindStandardFormat(dpy, PictStandardARGB32);
     app->next_timer_id = 1;
 
+    /* the resource name and class: WM_CLASS of every window, and the
+     * leading component of resource lookups */
+    if (res_name && res_name[0]) {
+        app->res_name = mtk_strdup(res_name);
+        app->res_class = mtk_strdup(res_name);
+        app->res_class[0] = (char)toupper((unsigned char)res_name[0]);
+    }
+
     /* X resources first (xrdb: "name*MtkTheme: desert"), then
      * $MTK_THEME, then the built-in default. */
     const MtkTheme *theme = nullptr;
-    if (res_name && res_name[0])
-        theme = theme_from_resources(dpy, res_name);
+    if (app->res_name)
+        theme = theme_from_resources(dpy, app->res_name, app->res_class);
     mtk_app_set_theme(app, theme ? theme : mtk_theme_default());
 
     /* No trailing "*": charsets no font really covers should render
@@ -291,6 +299,8 @@ MtkApp *mtk_app_create(const char *res_name)
     if (!app->font) {
         fprintf(stderr, "mtk: no usable font set\n");
         XCloseDisplay(dpy);
+        free(app->res_name);
+        free(app->res_class);
         free(app);
         return nullptr;
     }
@@ -306,6 +316,7 @@ MtkApp *mtk_app_create(const char *res_name)
     app->net_wm_state_above =
         XInternAtom(dpy, "_NET_WM_STATE_ABOVE", False);
     app->utf8_string = XInternAtom(dpy, "UTF8_STRING", False);
+    app->net_wm_icon = XInternAtom(dpy, "_NET_WM_ICON", False);
     return app;
 }
 
@@ -467,8 +478,18 @@ static MtkWindow *window_create_common(MtkApp *app, int x, int y,
                                   (popup ? CWOverrideRedirect | CWSaveUnder
                                          : 0UL),
                               &attrs);
-    if (!popup)
+    if (!popup) {
         XSetWMProtocols(app->dpy, win->xwin, &app->wm_delete_window, 1);
+        /* ICCCM WM_CLASS (read by the window manager at mapping);
+         * dialogs carry the same one as the main window */
+        if (app->res_name) {
+            XClassHint hint = {.res_name = app->res_name,
+                               .res_class = app->res_class};
+            XSetClassHint(app->dpy, win->xwin, &hint);
+        }
+        if (app->icon) /* mtk_app_set_icon() */
+            mtk_window_apply_icon(win);
+    }
     win->gc = XCreateGC(app->dpy, win->xwin, 0, nullptr);
     if (app->im) {
         win->xic = XCreateIC(app->im,
@@ -982,5 +1003,8 @@ void mtk_app_destroy(MtkApp *app)
     if (app->im)
         XCloseIM(app->im);
     XCloseDisplay(app->dpy);
+    free(app->res_name);
+    free(app->res_class);
+    free(app->icon);
     free(app);
 }

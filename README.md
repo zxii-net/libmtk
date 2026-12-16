@@ -38,6 +38,7 @@ stack beyond the core X fonts the look calls for.
 - A C23 compiler (GCC ≥ 13 or Clang ≥ 16)
 - meson and ninja
 - libX11 and libXrender (headers)
+- libpng ≥ 1.6, for window icons from the icon theme
 - An X server with the classic core bitmap fonts (misc-fixed)
 
 ## Building and installing
@@ -183,6 +184,18 @@ withdraw and ignore requests for unmapped windows); they are not
 written into `_NET_WM_STATE` before mapping, because some window
 managers never let go of a state found there.
 
+`mtk_app_set_icon(app, "myapp")` gives every window, dialogs
+included, an icon for title bars, taskbars and task switchers (EWMH
+`_NET_WM_ICON`). The name is looked up the way a desktop entry's
+`Icon=` is: `hicolor/<N>x<N>/apps/myapp.png` under `~/.icons` and the
+XDG data dirs' `icons`, then `myapp.png` in their `pixmaps`, PNG
+only; a name containing `/` is a PNG file instead. Sizes 16 to 128
+come from the theme or are scaled down from a larger image. It
+returns false when nothing is found, so an application run from its
+build directory simply has no icon until installed, or until its
+source `data/` folder (laid out like `share/`) leads
+`$XDG_DATA_DIRS`.
+
 `on_move` follows the window manager's synthetic ConfigureNotify
 events, which most window managers send while an interactive move is
 in progress; together with `_NET_FRAME_EXTENTS` that is enough to
@@ -321,8 +334,12 @@ echo '*MtkTheme: graphite' | xrdb -merge       # all libmtk apps
 
 The resource is read at `mtk_app_create(res_name)` as instance
 `<res_name>.mtkTheme`, class `<Res_name>.MtkTheme` (so both
-spellings match). Precedence: X resource, then `$MTK_THEME`, then
-the built-in default. Programs can still override at any time:
+spellings match). The same pair is the WM_CLASS of every window the
+application creates, dialogs included, so window-manager rules
+(e.g. IceWM's `winoptions`) and a desktop entry's `StartupWMClass`
+match the name the application's resources use. Precedence: X
+resource, then `$MTK_THEME`, then the built-in default. Programs can
+still override at any time:
 
 ```c
 mtk_app_set_theme(app, mtk_theme_find("desert"));

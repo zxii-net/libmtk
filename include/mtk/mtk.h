@@ -356,13 +356,29 @@ struct MtkApp {
     bool (*idle)(void *data);
     void *idle_data;  /**< passed to @ref idle */
     Atom net_wm_state_above;       /**< cached atom */
+    /** The resource name given to mtk_app_create(); nullptr without
+     *  one.  With @ref res_class it is the WM_CLASS of every window. */
+    char *res_name;
+    /** @ref res_name with its first letter capitalized; nullptr
+     *  without a name. */
+    char *res_class;
+    Atom net_wm_icon;              /**< cached atom */
+    /** The icon mtk_app_set_icon() set, as the `_NET_WM_ICON` value
+     *  every window gets (per size: width, height, then straight
+     *  ARGB pixels, one per long); nullptr without one. */
+    unsigned long *icon;
+    int icon_len;                  /**< longs in @ref icon */
 };
 
 /**
  * Connect to the display and initialize fonts, palette and input.
  *
  * @param res_name the application's X resource name (e.g. "myapp");
- *   its class is the same with the first letter capitalized.
+ *   its class is the same with the first letter capitalized.  The
+ *   pair is set as WM_CLASS on every window the application creates
+ *   (ICCCM), which is how window managers, docks and a desktop
+ *   entry's `StartupWMClass` recognize the application's windows.
+ *   nullptr or "" sets no WM_CLASS and reads no theme resource.
  *
  * The starting theme resolves in this order:
  * 1. the `mtkTheme` / `MtkTheme` X resource (set with xrdb), e.g.
@@ -375,6 +391,30 @@ struct MtkApp {
  * @return the application, or nullptr if no display is available.
  */
 MtkApp *mtk_app_create(const char *res_name);
+/**
+ * Give every window of the application an icon, dialogs included,
+ * now and for windows created later.  The window manager shows it in
+ * title bars, taskbars and task switchers (EWMH `_NET_WM_ICON`).
+ *
+ * @param name an icon name, looked up like desktop entries' `Icon=`
+ *   in the hicolor icon theme: `hicolor/<N>x<N>/apps/<name>.png`
+ *   under `$HOME/.icons`, `$XDG_DATA_HOME/icons` and each
+ *   `$XDG_DATA_DIRS` entry's `icons` (the first of these holding
+ *   the icon wins), else `<name>.png` in a data dir's `pixmaps`.
+ *   PNG only.  A name containing '/' is the path of one PNG file
+ *   instead.  nullptr removes the icon.
+ *
+ * Sizes 16 to 128 are taken from the theme, or scaled down from a
+ * larger image when it lacks them.  Usually the name is the
+ * resource name and the desktop entry's: `mtk_app_set_icon(app,
+ * "myapp")`.  An application run from its build directory finds its
+ * uninstalled icons when its source `data/` folder, laid out like
+ * `share/`, leads `$XDG_DATA_DIRS`.
+ *
+ * @return false if no readable icon was found; the previous icon,
+ *   if any, stays.
+ */
+bool mtk_app_set_icon(MtkApp *app, const char *name);
 /** Tear down all windows and close the display. */
 void mtk_app_destroy(MtkApp *app);
 /** Run the main loop until mtk_app_quit() or the last window
